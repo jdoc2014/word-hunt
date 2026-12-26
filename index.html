@@ -204,20 +204,24 @@ const makeGrid=(words,seed,n)=>{const R=rng(seed),rude=RUDE.filter(x=>!words.som
  return null};
 
 // ---- sound: little made-up tones; iPads cut audio off when the page is left, so start afresh after that ----
-const quiet=p=>{if(p&&p.catch)p.catch(()=>{})};
-let ac,stale=false;const wake=()=>{try{if(!ac||stale||ac.state==='closed'){const old=ac;ac=new(window.AudioContext||window.webkitAudioContext)();stale=false;try{if(old&&old.close)quiet(old.close())}catch(e){}}if(ac.state!=='running')quiet(ac.resume())}catch(e){}};
-for(const e of['touchend','pointerup','click','keydown'])addEventListener(e,wake,{capture:true,passive:true});document.addEventListener('visibilitychange',()=>{if(!document.hidden)stale=true});
+const ready={},quiet=p=>{if(p&&p.catch)p.catch(()=>{})};
+// as in Hungry Kitties: a tap starts the sound afresh if it is stale, frozen (says it is running but its clock stands still) or refused to start
+let ac,stale=false,mark=null,asked=0;const build=()=>{const old=ac;ac=new(window.AudioContext||window.webkitAudioContext)();stale=false;mark=null;asked=0;for(const k in ready)delete ready[k];try{if(old&&old.close)quiet(old.close())}catch(e){}};
+const wake=()=>{try{const t=performance.now();if(navigator.audioSession&&navigator.audioSession.type!=='playback')navigator.audioSession.type='playback';
+ const frozen=ac&&ac.state==='running'&&mark&&t-mark.t>400&&ac.currentTime===mark.c,refused=ac&&ac.state!=='running'&&asked&&t-asked>700;if(!ac||ac.state==='closed'||stale||frozen||refused)build();
+ if(ac.state!=='running'){asked=asked||t;quiet(ac.resume())}else asked=0;if(!mark||t-mark.t>400)mark={t,c:ac.currentTime}}catch(e){}};
+for(const e of['touchend','pointerup','click','keydown'])addEventListener(e,wake,{capture:true,passive:true});document.addEventListener('visibilitychange',()=>{if(!document.hidden)stale=true});addEventListener('pageshow',e=>{if(e.persisted)stale=true});
 const tone=(f,to,t,len,vol,type='triangle')=>{if(S.mute||!ac)return;try{const o=ac.createOscillator(),g=ac.createGain(),a=ac.currentTime+t;o.type=type;o.frequency.setValueAtTime(f,a);o.frequency.exponentialRampToValueAtTime(to,a+len);g.gain.setValueAtTime(.0001,a);g.gain.exponentialRampToValueAtTime(vol,a+.012);g.gain.exponentialRampToValueAtTime(.0001,a+len);o.connect(g).connect(ac.destination);o.start(a);o.stop(a+len+.02)}catch(e){}};
 const sad=()=>{tone(330,300,0,.26,.2);tone(277,250,.28,.26,.2);tone(220,150,.56,.6,.22)},tick=n=>tone(420+n*60,520+n*60,0,.07,.12),found=()=>[523,659,784].forEach((f,i)=>tone(f,f,i*.08,.22,.2)),ding=()=>[784,1047,1319].forEach((f,i)=>tone(f,f,i*.09,.4,.22)),soft=()=>tone(300,220,0,.2,.14,'sine'),tune=()=>[523,659,784,1047,784,1047].forEach((f,i)=>tone(f,f,i*.13,i===5?.8:.3,.26));
 let lastBoom=0;const boom=()=>{const t=performance.now();if(t-lastBoom<110)return;lastBoom=t;tone(170,45,0,.4,.4,'sine')},play=()=>tone(520,1900,0,.5,.03,'sine');
 // ---- the reading voice: recorded clips from voice.js, so it sounds the same on every iPad and works offline ----
-const CLIPS=window.VOICE||{},ready={},said=[];let turn=0,now=null;
+const CLIPS=window.VOICE||{},said=[];let turn=0,now=null;
 const canTalk=()=>!S.mute&&!!window.VOICE;
 const bytes=s=>{const b=atob(s),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a.buffer};
 // only the last few sounds are kept ready, to go easy on old iPads
-const clip=k=>{const n=Object.keys(ready);if(n.length>40&&!ready[k])delete ready[n[0]];return ready[k]=ready[k]||new Promise((ok,no)=>quiet(ac.decodeAudioData(bytes(CLIPS[k]),ok,no)))};
+const clip=k=>{const n=Object.keys(ready);if(n.length>40&&!ready[k])delete ready[n[0]];return ready[k]=ready[k]||new Promise((ok,no)=>{setTimeout(no,2500);quiet(ac.decodeAudioData(bytes(CLIPS[k]),ok,no))})};
 const hush=()=>{turn++;try{if(now)now.stop()}catch(e){}now=null};
-const talk=async(...ks)=>{hush();if(!canTalk())return;const me=turn;said.push(ks.join(' '));for(const k of ks){if(!CLIPS[k]||!ac)continue;try{const b=await clip(k);if(me!==turn)return;await new Promise(ok=>{const n=ac.createBufferSource();n.buffer=b;n.connect(ac.destination);n.onended=ok;n.start();now=n;setTimeout(ok,b.duration*1000+400)});if(me!==turn)return;await new Promise(ok=>setTimeout(ok,130));if(me!==turn)return}catch(e){delete ready[k]}}};
+const talk=async(...ks)=>{hush();if(!canTalk())return;const me=turn;said.push(ks.join(' '));for(const k of ks){if(!CLIPS[k]||!ac)continue;try{const b=await clip(k).catch(()=>{delete ready[k];return clip(k)});if(me!==turn)return;await new Promise(ok=>{const n=ac.createBufferSource();n.buffer=b;n.connect(ac.destination);n.onended=ok;n.start();now=n;setTimeout(ok,b.duration*1000+400)});if(me!==turn)return;await new Promise(ok=>setTimeout(ok,130));if(me!==turn)return}catch(e){delete ready[k]}}};
 
 // ---- drawing ----
 let P,words,sel=null,anchor=null,timer=0,busy=false;const bd=$('board'),long=t=>t.length>6?' long':'';
@@ -259,11 +263,11 @@ const close=(a,b)=>{let n=(a[0]===b[0]?3:0)+(last(a)===last(b)?2:0)-Math.abs(a.l
 const others=(w,n)=>{const pool=(w.pic?PICS:PLAIN.filter(x=>x.world<=Math.max(1,w.world))).filter(x=>x.t!==w.t&&!alike(x.t,w.t)).map(x=>[close(w.t,x.t)+Math.random(),x]).sort((a,b)=>b[0]-a[0]).map(x=>x[1]);
  const o=[pool.splice(Math.random()*2|0,1)[0]];for(const x of mix(pool.slice(0,5)).concat(pool.slice(5)))if(o.length<n&&!o.some(y=>alike(x.t,y.t)))o.push(x);return o};
 // One pick only. A wrong one earns no star: the voice reads the word, the right card lights up, and the game moves on. review: asked from the My words page.
-const ask=(w,review)=>{busy=true;const pic=!!w.pic,mute=!canTalk(),cards=mix([w,...others(w,S.next<50?2:3)]);let open=false;
+const ask=(w,review)=>{busy=true;const pic=!!w.pic,mute=!canTalk(),cards=mix([w,...others(w,S.next<50?2:3)]);let open=false,done=false;
  $('q').textContent=pic?'Read the word.':mute?'Read the word. Then find it.':'Listen. Which word do you hear?';$('say').className=long(w.t);
- $('say').innerHTML=pic||mute?`<span>${w.t}</span>`:'<button class="key" id="hear" aria-label="Hear the word again"><svg viewBox="0 0 40 40"><path d="M5 15v10h7l9 8V7l-9 8zM27 14q5 6 0 12M32 9q9 11 0 22"/></svg></button>';if($('hear'))$('hear').onclick=()=>open&&talk(w.t);
+ $('say').innerHTML=pic||mute?`<span>${w.t}</span>`:'<button class="key" id="hear" aria-label="Hear the word again"><svg viewBox="0 0 40 40"><path d="M5 15v10h7l9 8V7l-9 8zM27 14q5 6 0 12M32 9q9 11 0 22"/></svg></button>';if($('hear'))$('hear').onclick=()=>{if(!done)talk(w.t)};
  $('two').innerHTML='';$('two').className='n'+cards.length;for(const x of cards){const b=document.createElement('button');b.className='card back'+(pic?'':long(x.t));b.dataset.w=x.t;b.disabled=true;b.setAttribute('aria-label',pic?'Picture of '+x.t:x.t);b.innerHTML=pic?`<i>${x.pic}</i>`:`<span>${x.t}</span>`;
-  b.onclick=()=>{if(!open)return;open=false;for(const c of Array.from($('two').children))c.disabled=true;if(x===w)right(w,b,review);else wrong(w,b,review)};$('two').appendChild(b)}
+  b.onclick=()=>{if(!open)return;open=false;done=true;for(const c of Array.from($('two').children))c.disabled=true;if(x===w)right(w,b,review);else wrong(w,b,review)};$('two').appendChild(b)}
  $('askpal').className='';$('ask').hidden=false;
  // the cards stay face down for a moment, so the word gets read first
  if(!pic)talk('_hear',w.t);else if(review||!Object.keys(S.read).some(t=>S.read[t]))talk('_read');
